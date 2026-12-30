@@ -1,84 +1,75 @@
-# Agentic Customer 360: Deep Dive Architecture & Evaluation Results
+# Customer 360 Event Agent: Architecture & Evaluation Results
 
-This document provides a comprehensive explanation of every structural component in the Agentic Customer 360 system and details the results obtained by running our mock pipeline against the evaluation dataset.
+This document breaks down the target architecture, what is currently implemented versus mocked, and the verified benchmark results produced by running the offline mock pipeline across all three evaluation scenarios.
 
-## 1. Architectural Deep Dive
+---
 
-The system is designed as a sophisticated event-processing pipeline that acts asynchronously, evaluating customer data on a chronological stream rather than serving as a standard reactive chatbot. The architecture is composed of five principal stages.
+## 1. Architectural Overview
 
-### 1.1 Ingestion & Guardrails (The Fast Path)
-Before any generative AI touches an event, it passes through the **Hard Guardrail**.
-- **Why?** Legal threats, explicit fraud, and severe distress signals require immediate halting and human escalation. Relying on an LLM to evaluate this introduces unnecessary latency and compliance risk.
-- **Implementation:** Regular expression and keyword scanning for patterns like `lawsuit`, `attorney`, `fraud`, etc. If matched, the pipeline halts and routes immediately to the human legal queue.
+The system is structured as an event-driven pipeline that consumes customer activity chronologically rather than operating as a reactive chatbot.
 
-### 1.2 Perception (The Swarm)
-Once cleared, the event enters the **Ingestion Swarm**.
-- **Why?** We have diverse, independent signals: Usage telemetry, Support tickets, Transaction ledgers, and KYC updates. Processing them sequentially or with a single monolithic agent leads to context window poisoning. 
-- **Implementation:** Specialized parallel agents (Usage Agent, Support Agent, Transaction Agent, KYC Agent). They do not share intermediate "thoughts" but instead independently extract structured findings and publish them to a shared data structure.
+### 1.1 Ingestion & Hard Guardrails (Fast Path)
+Before any model touches an event, it passes through `Guardrail` (`app/guardrails/hard_stops.py`):
+- **Why?** Legal threats, explicit fraud, and takeover signals require deterministic halting and human escalation without LLM latency or hallucination risk.
+- **Current Implementation:** Pre-compiled case-insensitive regex patterns scan nested payload *string values* (ignoring dictionary keys to prevent false positives such as `"fraud_check": "cleared"`). Matches immediately emit `compliance_fraud_hold` with `hitl_status="escalated"`, update `board.last_update`, and log a complete halt trace.
+- **Roadmap:** PII redaction/tokenization prior to external LLM calls and mid-pipeline escalation hooks.
 
-### 1.3 Memory and State Board
-The core intelligence lives in the **Shared Per-Customer State Board**, split into three tiers based on the *MemGPT* and *Generative Agents* paradigms:
-- **Working Memory:** Cheap, short-term context for the current evaluation window.
-- **Episodic Memory:** Long-term historical events. Crucially, retrieval is based on *recency, importance, and relevance* (not just vector similarity) to ensure older but critical events aren't overshadowed by trivial recent ones.
-- **Semantic Memory:** Policy documents and RAG-based eligibility rules updated on changes to maintain freshness (preventing stale eligibility rules).
+### 1.2 Domain Specialists (Perception Layer)
+Cleared events pass through four specialists writing structured updates to `CustomerStateBoard` (`app/state/board.py`):
+- `UsageAgent`: records `last_login` from `web_app_events`.
+- `SupportAgent`: stores recent ticket context from `support_logs`.
+- `TransactionAgent`: aggregates `card_payments`, `instant_payments`, `ach_wire`, and `core_banking_ledger` amounts—separating `total_spend` from `total_inflow` (`deposit`, `refund`, `interest_credit`, `inbound_transfer`) and rejecting non-numeric/boolean values.
+- `KYCAgent`: stores structured updates from `loan_kyc`.
 
-The **Life-Event Inference Agent** watches this board. It is triggered only when multiple swarm agents correlate an anomaly. Its output is persisted as long-term state, not discarded after a single inference.
+*(Current code executes these synchronously; async parallel fan-out and additional `trading_brokerage` / `social_signal_consented` specialists are documented roadmap items.)*
 
-### 1.4 Deliberation & Synthesis (Debate)
-When a life event is inferred, the system enters a scoped deliberation phase.
-- **Why?** Instead of using debate generically, we scope it purely to cases with opposed incentives: **Retention vs. Upsell**.
-- **Implementation:** The Retention Agent argues for cautious intervention (e.g., fee waivers). The Upsell Agent advocates for growth opportunities. A third **Arbitration Agent** resolves the conflict, selecting the best candidate action, preserving Degeneration-of-Thought resistance.
+### 1.3 State Board & Memory Hierarchy
+The target design separates memory into three tiers inspired by *MemGPT* and *Generative Agents*:
+- **Working Memory** (`board.working_memory`): session-scoped container *(scaffolded; not yet compacted/evicted automatically)*.
+- **Episodic Memory** (`board.episodic_memory`): per-customer history container *(scaffolded; recency × importance × relevance retrieval is on the roadmap)*.
+- **Semantic Memory**: live policy/eligibility RAG *(roadmap)*.
 
-### 1.5 Drafting, Critique, and Routing
-The final action undergoes rigorous scrutiny.
-- **Action Composer:** Drafts the concrete outreach or support measure.
-- **Critique-Refiner:** Uses a Constitutional AI-style written rubric to evaluate the draft for tone, cost feasibility, and policy adherence. Failures generate structured reflections to avoid infinite loops.
-- **HITL Routing:** A strictly deterministic (non-LLM) router evaluates the final cost and confidence. Ambiguous or high-cost actions are routed to a Human-in-the-Loop dashboard, while safe actions execute automatically.
+Active fields today are `features`, `specialist_findings`, and persisted `life_events`, updated by `LifeEventInferenceAgent` whenever findings are present on the board (`findings_count >= 1` in the mock prototype; target design triggers at `>= 2` correlated findings across domains).
+
+### 1.4 Action Selection, Eligibility, Drafting & Routing
+- **Action Selection (`app/orchestration/pipeline.py`):** Rule-based placeholder mapping inferred states (`distress`/`loss`/`hardship` → `support_intervention`; `child`/`marriage` → `personalized_offer`; others → `proactive_retention_outreach`). Scoped Retention-vs-Upsell debate is planned on top of this stage.
+- **Eligibility Gate (`app/orchestration/pipeline_utils.py`):** Blocks `personalized_offer` when `total_spend < 100`.
+- **ActionComposer & CritiqueRefiner:** Simplified drafting and cost-rubric gate (`cost_estimate > 100` rejects). Persistent Reflexion-style rejection storage is roadmap work.
+- **HITL Router (`Router.route`):** Deterministic non-LLM routing—escalates when `confidence == "low"` or `cost > 40`, otherwise auto-approves.
 
 ---
 
 ## 2. Evaluation Harness & Metrics
 
-We designed a rigorous temporal evaluation harness to score the system against `ground_truth.json` sequences.
+`Evaluator` (`app/evaluation/scorer.py`) aligns internal chronological predictions against `ground_truth.json` checkpoints using causal matching: for each ground-truth timestamp `t_gt`, it selects the latest prediction with `pred.as_of_time <= t_gt`.
 
-### 2.1 The Metrics Evaluated
-Because this is a temporal state-prediction problem rather than static classification, our harness measures:
-- **State Prediction Accuracy:** Macro F1 and classification report.
-- **Probabilistic Calibration:** Using Cross Entropy (to which KL Divergence reduces for one-hot ground truths) to measure the calibration of the agent's confidence.
-- **Timeliness:** Evaluating if the agent identifies the state too early (premature detection on weak signals) or too late (missing the ideal intervention window).
+- **Implemented Metrics:** State Accuracy, State Macro F1, Action Accuracy, Action Macro F1, per-class `classification_report`, matched/unmatched counts, and UTC timestamp normalization (handling `Z`/`z` and naive timestamps safely on Python 3.9+).
+- **Deduplication:** Matched predictions are tracked by list index rather than timestamp string, preventing miscounts when two events share the same timestamp.
+- **Outputs:** Exports `trajectory_predictions.jsonl`, `evaluation_matches.csv`, and `checkpoint_predictions.json` into `outputs/<scenario>/artifacts/` (gitignored), and returns a structured summary dictionary.
+- **Roadmap Metrics:** Cross-entropy / log loss, Brier score, calibration error, and detection-delay timeliness (require probabilistic model outputs).
 
-### 2.2 Mock Test Results on Scenarios 01, 02, and 03
+---
 
-We executed the pipeline end-to-end on `customer_360_dataset/scenario_01`, `scenario_02`, and `scenario_03`.
+## 3. Verified Mock Baseline Results
 
-**Scenario 01 (Major Medical Event) Metrics:**
-```text
-State Accuracy: 0.33
-State Macro F1: 0.25
-Action Accuracy: 0.67
-Action Macro F1: 0.33
-```
-*The naive mock LLM successfully detects `medical_hardship` at the final checkpoint but misses it earlier. Action routing catches the intervention need but chooses the incorrect sub-action initially.*
+Executed end-to-end across all three scenarios in `customer_360_dataset/` (**1,368 total events**: 1,070 history + 298 live; **8/8 checkpoints matched**):
 
-**Scenario 02 (New Child Life Event) Metrics:**
-```text
-State Accuracy: 0.50
-State Macro F1: 0.33
-Action Accuracy: 1.00
-Action Macro F1: 1.00
-```
-*The mock LLM's keyword parser correctly identifies the child-related events at the second checkpoint, successfully proposing a `personalized_offer` exactly as the ground truth demanded.*
+| Scenario | History | Live | Total | GT Matched | State Acc | State Macro F1 | Action Acc | Action Macro F1 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `scenario_01` (`major_medical_event`) | 375 | 116 | 491 | 3 / 3 | 0.3333 | 0.2500 | 1.0000 | 1.0000 |
+| `scenario_02` (`new_child`) | 296 | 110 | 406 | 2 / 2 | 0.5000 | 0.3333 | 1.0000 | 1.0000 |
+| `scenario_03` (`churn_risk`) | 399 | 72 | 471 | 3 / 3 | 0.0000 | 0.0000 | 0.3333 | 0.1667 |
 
-**Scenario 03 (Churn Risk) Metrics:**
-```text
-State Accuracy: 0.00
-State Macro F1: 0.00
-Action Accuracy: 0.33
-Action Macro F1: 0.17
-```
-*The mocked system fails completely to recognize `churn_risk` because the fallback LLM layer does not currently parse complex churn signals (it relies on simple medical/child keyword matching). It defaults to `no_action` across all checkpoints.*
+### Per-Scenario Analysis
 
-**Analysis of Results:**
-- **Execution & Alignment Success:** The system successfully ingested over 1300 chronological events across all three scenarios, generating internal state updates. The evaluation harness perfectly aligned internal predictions against the 8 official ground-truth checkpoints by timestamp, ignoring intermediate noise.
-- **Metric Performance:** The fluctuating F1 scores (from perfect action mapping in Scenario 02 to complete misses in Scenario 03) directly reflect the limits of the deterministic mock LLM layer. 
-- **Conclusion:** The engineering harness, event handling, memory routing, timestamp-based alignment, and evaluation framework are functionally robust and validated. To achieve accurate inference across complex multi-signal scenarios like Churn, the `LLMProvider` mock layer simply needs to be hot-swapped with a live semantic model (e.g., Gemini 1.5 Pro).
+- **Scenario 01 (Major Medical Event):**
+  - Checkpoints 1–2 match `no_action` on action (`no_significant_event` predicted vs. `medical_hardship` expected).
+  - Checkpoint 3 (`2026-03-26T00:00:00Z`) detects `medical_hardship` at `2026-03-25T16:58:00Z` and routes to `support_intervention`. *(Before the `"hardship"` routing fix in `app/orchestration/pipeline.py`, checkpoint 3 was misrouted to `proactive_retention_outreach`, giving Action Accuracy 0.67 / Macro F1 0.33.)*
+- **Scenario 02 (New Child Life Event):**
+  - Checkpoint 1 matches `no_action` (`no_significant_event` predicted vs. `new_child_life_event` expected).
+  - Checkpoint 2 detects `new_child_life_event` and proposes `personalized_offer`, matching ground truth on both state and action.
+- **Scenario 03 (Churn Risk):**
+  - The keyword-based mock LLM emits `no_significant_event` / `no_action` across all three checkpoints because multi-signal churn risk is not captured by simple medical/child keyword matching.
+
+### Conclusion
+The replay engine, deterministic guardrail path, transaction inflow/spend separation, causal timestamp alignment, and automated evaluation exports are validated by unit tests and end-to-end scenario replay. Lifting state-inference accuracy—especially on complex multi-signal scenarios like `churn_risk`—requires plugging a live structured-output LLM adapter behind `LLMProvider`.

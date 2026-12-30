@@ -1,140 +1,195 @@
-# Agentic Customer 360 — Proactive Intervention Desk
+# Customer 360 Event Agent
 
-This repository contains my implementation of the "Agentic Customer 360" problem for the Inter IIT Tech Meet 15.0 / Prepathon 2026.
+*Event-driven multi-agent prototype for proactive banking intervention, deterministic compliance guardrails, and temporal checkpoint evaluation.*
 
-## 1. What This Project Is
+[![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-blue.svg)](https://www.python.org/downloads/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![CI](https://github.com/hackysoham/NLP_PREPATHON/actions/workflows/ci.yml/badge.svg)](https://github.com/hackysoham/NLP_PREPATHON/actions/workflows/ci.yml)
+[![Tests](https://img.shields.io/badge/Tests-13%20passed-brightgreen.svg)](tests/test_pipeline.py)
 
-This project is a multi-agent system designed to ingest banking events, infer customer life events, and proactively recommend interventions. It monitors streaming data (transactions, support tickets, KYC updates) and maintains an evolving understanding of the customer to execute timely, cost-aware actions.
+> Built originally for the **Inter IIT Tech Meet 15.0 / Prepathon 2026** NLP problem statement (*Agentic Customer 360 — Proactive Intervention Desk*).
 
-## 2. The Problem Being Solved
+---
 
-Banks have vast amounts of data about their customers, but it's siloed. Recognizing that a customer is entering financial distress or having a child requires correlating signals across different systems. The goal is to build an intelligent engine that does this correlation proactively, securely, and transparently, rather than waiting for a customer to complain.
+## At a Glance
 
-## 3. Why a Normal Chatbot Architecture is Not Appropriate
+- **Problem:** Retail banking signals (transactions, support tickets, app usage, KYC updates) live in siloed streams. Detecting life events early—such as medical hardship, a new child, or churn risk—requires correlating events chronologically rather than waiting for a customer to complain.
+- **Why Not a Monolithic Chatbot?** A chatbot waits for a user prompt; this system is **ambient and event-driven**. Separating deterministic safety rules, domain specialists, and typed state transitions prevents context poisoning and keeps hard compliance stops outside any LLM.
+- **Core Pattern:** Pre-LLM hard-stop guardrail → specialist fan-out → per-customer state board → life-event inference → action routing, eligibility gating, drafting/critique → deterministic HITL gateway.
+- **Dataset & Harness:** Replays **3 synthetic banking scenarios** (**1,368 total events**: 1,070 history + 298 live) with **8 ground-truth temporal checkpoints**, evaluated using `event_time`-sorted ingestion and `pred_time <= gt_time` alignment.
 
-I explicitly decided against a monolithic chatbot architecture. A standard chatbot waits for user prompts, but this system must be ambient—reacting to events asynchronously. Furthermore, flattening every decision into a single LLM call is prone to context poisoning, hallucinations, and makes hard compliance rules difficult to enforce. 
+---
 
-## 4. Overall Architecture
+## Architecture & Trust Boundaries
 
-I implemented a tiered pipeline based on my research. For a complete deep dive into every structural component and the dataset evaluation results, please see the [Architecture & Results Deep Dive](docs/architecture_and_results.md).
-
-The architecture is as follows:
+The diagram below distinguishes what is **deterministic / wired in code**, **mocked behind an interface**, and **planned on the roadmap**.
 
 ```mermaid
 flowchart TD
-    SRC["Multi-source streaming influx"] --> GR
+    SRC["Chronological Event Stream\n(history_seed + live_stream JSONL)"] --> GR
 
-    subgraph GR["Fast-path hard guardrail (deterministic)"]
-        direction TB
-        GRX["Regex / keyword scan\nPII sanitization"]
+    subgraph GR["Deterministic Hard Guardrail (Implemented)"]
+        GRX["Pre-compiled regex scan\non payload string values"]
     end
-    GR -- "match: fraud / legal threat" --> HALT["HALT\nHuman legal escalation queue"]
-    GR -- "no match" --> ING
 
-    subgraph ING["1. Ingestion & Perception — Swarm"]
+    GR -- "legal / fraud match" --> HALT["HALT\ncompliance_fraud_hold\n(HITL: escalated)"]
+    GR -- "clear" --> ING
+
+    subgraph ING["1. Domain Specialists — Sync Fan-Out (Implemented)"]
         direction LR
-        A1["Usage/Engagement\nAgent"]
-        A2["Support/Sentiment\nAgent"]
-        A3["Transaction/Billing\nAgent"]
-        A4["KYC/Compliance\nAgent"]
+        A1["UsageAgent\n(web_app_events)"]
+        A2["SupportAgent\n(support_logs)"]
+        A3["TransactionAgent\n(card / instant / ach_wire / ledger)"]
+        A4["KYCAgent\n(loan_kyc)"]
     end
+
     ING --> BOARD
 
-    subgraph BOARD["2. Shared per-customer state board + memory hierarchy"]
-        direction TB
-        WM["Working memory"]
-        EM["Episodic memory"]
-        SM["Semantic memory"]
-        LE["Life-Event Inference Agent"]
+    subgraph BOARD["2. Per-Customer State Board (Core Implemented)"]
+        WM["features + specialist_findings\n+ persisted life_events"]
+        MEM["working_memory / episodic_memory\n(containers scaffolded; retrieval roadmap)"]
+        LE["LifeEventInferenceAgent\n(via LLMProvider — Mock Baseline)"]
+        WM --> LE
     end
-    BOARD --> SYN
 
-    subgraph SYN["3. Deliberation & Synthesis"]
-        direction TB
-        RET["Retention/Churn Agent"]
-        UPS["Upsell/Offer Agent"]
-        RET <-->|debate| UPS
-        ARB["Synthesis / Arbitration Agent"]
-        RET --> ARB
-        UPS --> ARB
-    end
-    SYN --> ELIG["Offer/Eligibility Agent"]
-    ELIG --> DRAFT
-
-    subgraph DRAFT["4. Drafting & Critique"]
-        direction TB
-        AC["Action Composer"]
-        CR["Critique / Compliance-Refiner"]
-        AC -->|draft| CR
-        CR -->|reject + reflection| AC
-    end
-    DRAFT -->|passes checks| EXEC
-
-    subgraph EXEC["5. Action Execution & HITL Gateway"]
-        direction TB
-        RULE{"Cost / confidence thresholds"}
-        AUTO["Automated dispatch"]
-        HITL["HITL review dashboard"]
-        RULE -->|below threshold| AUTO
-        RULE -->|above threshold| HITL
-    end
-    EXEC -->|approval / rejection| BOARD
+    BOARD --> ACT["3. Action Selection & Eligibility Gate\n(rule-based placeholder for scoped debate)"]
+    ACT --> DRAFT["4. ActionComposer + CritiqueRefiner\n(scaffolded rubric gate)"]
+    DRAFT --> ROUTE{"5. Deterministic HITL Router\n(low confidence or cost > 40)"}
+    ROUTE -- "auto_approved" --> AUTO["Automated Dispatch"]
+    ROUTE -- "escalated" --> HITL["Human-in-the-Loop Queue"]
 ```
 
-## Research and Architectural Decisions
+---
 
-I formulated my approach based on several key papers:
+## Quickstart
 
-*   **MemGPT**: I used the main-context/external-context distinction to structure working and episodic memory. This keeps the active context clean while retaining long-term history.
-*   **Generative Agents**: I used recency, importance, and relevance instead of similarity-only memory retrieval. An important but older event shouldn't be crowded out by a recent trivial one.
-*   **Anthropic Building Effective Agents**: I used different coordination patterns for different stages rather than one topology everywhere.
-*   **Multi-agent debate**: I kept debate scoped to Retention vs Upsell instead of using it as a generic disagreement mechanism. This forces genuine opposition only where useful.
-*   **Reflexion**: I store structured rejection/reflection information from failed action drafts, preventing loops.
-*   **Uber / DoorDash**: I treated streaming feature freshness as an actual engineering requirement, processing events chronologically.
-*   **Streaming RAG**: I treat stale retrieval as a real failure mode, ensuring eligibility constraints are dynamically checked.
-*   **Constitutional AI**: I used the idea of explicit written criteria for critique/refinement, while keeping hard-stop safety outside the LLM.
+Requires **Python 3.9+**.
 
-*(Note: I was still reading GPTSwarm and multi-agent memory consistency literature, so I kept the ingestion swarm as a flat fan-out for now rather than a complex dependency graph).*
-
-## Scoring Harness
-
-I built an evaluation harness to grade the trajectories.
-When the ground truth `q` is one-hot, KL divergence reduces to cross entropy, so I treat cross entropy as the primary probabilistic classification metric. 
-The harness also evaluates:
-*   State prediction accuracy (F1, Precision, Recall)
-*   Timeliness (Detection delay, time-to-confidence)
-*   Action Quality (Appropriate routing, cost bounds)
-
-## How to Run
-
-Install dependencies (if any):
 ```bash
-pip install pydantic scikit-learn
-```
+# 1. Clone and install
+git clone https://github.com/hackysoham/NLP_PREPATHON.git
+cd NLP_PREPATHON
+pip install -e ".[dev]"   # or: pip install -r requirements.txt
 
-Run a scenario (e.g. scenario_01):
-```bash
-python main.py --scenario customer_360_dataset/scenario_01
-```
-
-Run evaluation:
-```bash
+# 2. Replay and evaluate a scenario (outputs go to outputs/<scenario>/)
 python main.py --scenario customer_360_dataset/scenario_01 --evaluate
+
+# 3. Run the test suite
+python -m unittest discover tests -v
+# or: pytest -v
 ```
 
-## Implemented vs Future Work
-**Fully Implemented**:
-* Deterministic guardrails
-* Event ingestion loop
-* Swarm feature extraction
-* State board architecture
-* Routing logic / HITL emulation
-* Evaluation harness
+### CLI Options
 
-**Partially Implemented**:
-* Mock LLM layer (Abstracted `LLMProvider` is ready to plug into real API).
-* Scoped Debate is logically mapped but running in mock resolution mode.
+```text
+python main.py --scenario <path> [--output-dir outputs] [--evaluate]
+```
 
-**Future Work**:
-* Integrating real API keys for production RAG and true semantic parsing.
-* Tuning the memory decay half-life empirically.
+- `--scenario`: Path to a scenario folder containing `history_seed.jsonl`, `live_stream.jsonl`, and (for `--evaluate`) `ground_truth.json`.
+- `--output-dir`: Base directory for exported `predictions.json`, `traces.json`, and `artifacts/` (default: `outputs`, gitignored).
+- `--evaluate`: Aligns predictions against ground-truth checkpoints and writes `evaluation_matches.csv`, `checkpoint_predictions.json`, and `trajectory_predictions.jsonl`.
+
+---
+
+## Evaluation Results (Mock LLM Baseline)
+
+All metrics below are reproduced by running `main.py --scenario <path> --evaluate` against the deterministic mock `LLMProvider`.
+
+| Scenario | History Events | Live Events | Total | GT Matched | State Acc | State Macro F1 | Action Acc | Action Macro F1 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `scenario_01` — Major Medical Event | 375 | 116 | 491 | 3 / 3 | 0.33 | 0.25 | **1.00** | **1.00** |
+| `scenario_02` — New Child Life Event | 296 | 110 | 406 | 2 / 2 | 0.50 | 0.33 | **1.00** | **1.00** |
+| `scenario_03` — Churn Risk | 399 | 72 | 471 | 3 / 3 | 0.00 | 0.00 | 0.33 | 0.17 |
+| **Total** | **1,070** | **298** | **1,368** | **8 / 8** | — | — | — | — |
+
+> **Important caveat:** These numbers measure the **deterministic keyword-only mock baseline**, not a live frontier LLM. They validate chronological replay, guardrail isolation, action routing, and temporal checkpoint alignment (`pred_time <= gt_time`).
+> - `scenario_01`: Detects `medical_hardship` on the final checkpoint and correctly routes to `support_intervention` (after fixing the `"hardship"` routing branch).
+> - `scenario_02`: Detects `new_child_life_event` on the second checkpoint and correctly routes to `personalized_offer`.
+> - `scenario_03`: Defaults to `no_significant_event` / `no_action` because the mock LLM does not model multi-signal churn patterns.
+
+---
+
+## Implementation Status Matrix
+
+To keep the repository honest for reviewers, each component's current code state is mapped explicitly:
+
+| Component | Status | Location | Notes |
+|---|---|---|---|
+| Typed event / checkpoint / enum schemas | **Implemented** | `app/utils/models.py` | 14 inferred states, 6 actions, 5 HITL statuses, 3 confidence bands |
+| Chronological JSONL ingestion | **Implemented** | `app/ingestion/loader.py` | UTF-8 loading, `(event_time, event_id)` sorting, malformed-line counter |
+| Pre-LLM hard-stop guardrail | **Implemented** | `app/guardrails/hard_stops.py` | Pre-compiled legal/fraud regexes scanning payload string values (not dict keys) |
+| 4 domain specialists | **Implemented (v1)** | `app/agents/specialists.py` | Sync fan-out; `TransactionAgent` handles `ach_wire` and separates spend vs inflow |
+| Per-customer state board | **Partial** | `app/state/board.py` | `features`, `specialist_findings`, `life_events` active; `working_memory` / `episodic_memory` containers unused |
+| LLM provider interface | **Mocked** | `app/utils/llm.py` | Deterministic keyword baseline; `mock_mode=False` raises `NotImplementedError` |
+| Action routing, eligibility, drafting, critique | **Simplified / Rule-Based** | `app/orchestration/` | Placeholder rules for scoped Retention-vs-Upsell debate and Reflexion critique loop |
+| Deterministic HITL router | **Implemented (v1)** | `app/orchestration/pipeline_utils.py` | Thresholds on `confidence == "low"` or `cost > 40` |
+| Replay engine & temporal evaluator | **Implemented** | `app/replay/engine.py`, `app/evaluation/scorer.py` | Injectible `LLMProvider`, UTC ISO normalization, index-based dedup, CSV/JSONL export, structured summary dict |
+| PII redaction, CDC RAG, memory decay, calibration | **Roadmap** | — | Documented in design notes under `docs/`; not yet wired in code |
+
+---
+
+## Project Structure
+
+```text
+.
+├── app/
+│   ├── agents/specialists.py          # Usage, Support, Transaction, KYC & LifeEventInference agents
+│   ├── evaluation/scorer.py           # Temporal checkpoint alignment & scikit-learn metrics
+│   ├── guardrails/hard_stops.py       # Pre-LLM deterministic regex guardrail
+│   ├── ingestion/loader.py            # JSONL loader with event_time sorting & validation
+│   ├── orchestration/
+│   │   ├── pipeline.py                # End-to-end event processing pipeline
+│   │   └── pipeline_utils.py          # EligibilityGate, ActionComposer, CritiqueRefiner, Router
+│   ├── replay/engine.py               # Chronological scenario replay & artifact export
+│   ├── state/board.py                 # Per-customer CustomerStateBoard state & memory containers
+│   └── utils/
+│       ├── llm.py                     # Swappable LLMProvider abstraction (mock baseline)
+│       └── models.py                  # Pydantic schemas & bounded domain enums
+├── customer_360_dataset/              # 3 synthetic banking scenarios + schema guide
+├── docs/
+│   ├── architecture_and_results.md    # Deep dive into components & evaluation breakdown
+│   ├── system_architecture.md         # Full target architecture specification
+│   ├── research_log.md                # Paper notes & architectural decision log
+│   ├── findings_and_approach.md       # One-page mid-term approach summary
+│   └── reference/problem_statement.pdf
+├── tests/test_pipeline.py             # 13 unit & end-to-end scenario tests
+├── .github/workflows/ci.yml           # GitHub Actions (ruff + pytest on Python 3.9 & 3.12)
+├── main.py                            # CLI entrypoint for replay & evaluation
+├── pyproject.toml                     # Package metadata, dependencies, pytest & ruff config
+├── requirements.txt                   # Runtime dependency pins
+└── LICENSE                            # MIT License
+```
+
+---
+
+## Design Tradeoffs & Research Grounding
+
+| Design Choice | Tradeoff Accepted | Grounding |
+|---|---|---|
+| Hard-stop guardrail outside the LLM | Higher risk of brittle keyword misses vs. zero LLM latency/hallucination on legal threats | *Constitutional AI* (Bai et al., 2022) — keep hard safety outside soft rubrics |
+| Specialist fan-out → state board | Extra serialization & per-customer state management vs. avoiding single-prompt context poisoning | *Building Effective Agents* (Anthropic, 2024) |
+| Tiered memory schema (roadmap: recency × importance × relevance) | Added retrieval complexity vs. preventing old high-importance flags from being drowned out | *MemGPT* (Packer et al., 2023); *Generative Agents* (Park et al., 2023) |
+| Debate scoped to Retention vs. Upsell only | Less general-purpose critique vs. lower token cost where incentives actually conflict | Du et al. (2023); Liang et al. (2023); Smit et al. (2024) |
+| `event_time` sorting + mock-first `LLMProvider` | Offline determinism over live semantic accuracy during harness validation | Streaming feature freshness principles (Uber Michelangelo / DoorDash) |
+
+Full paper notes and design rationale live in [docs/research_log.md](docs/research_log.md).
+
+---
+
+## Limitations & Next Steps
+
+1. **Live LLM Adapter & Structured Outputs:** Implement a provider adapter (OpenAI, Gemini, or Anthropic) behind `LLMProvider.generate(prompt, schema)` with strict Pydantic schema validation and retry/backoff.
+2. **Memory Weighting & Multi-Signal Triggering:** Activate `working_memory` / `episodic_memory` with recency × importance × relevance retrieval, switch life-event triggering from `>= 1` to `>= 2` correlated findings, and add `trading_brokerage` / `social_signal_consented` specialists.
+3. **Real Scoped Debate, Reflexion & HITL Loop:** Replace the placeholder rule-based branches with bounded Retention-vs-Upsell deliberation, store structured critique rejections, and write human overrides back to the board.
+4. **Probabilistic Calibration & PII Redaction:** Emit class probability distributions to compute cross-entropy/Brier scores and detection delay, and add PII redaction before any external model call.
+
+---
+
+## Documentation & License
+
+- [Architecture & Evaluation Results](docs/architecture_and_results.md)
+- [Target System Architecture](docs/system_architecture.md)
+- [Research Log](docs/research_log.md)
+- [Findings & Approach Summary](docs/findings_and_approach.md)
+- [Dataset Schema](customer_360_dataset/README_dataset_schema.md)
+- Licensed under the [MIT License](LICENSE).

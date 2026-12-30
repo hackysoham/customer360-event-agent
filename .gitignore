@@ -1,0 +1,34 @@
+# Byte-compiled / Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Distribution / packaging
+build/
+dist/
+*.egg-info/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Generated runtime & evaluation outputs
+outputs/
+artifacts/
+predictions.json
+traces.json
+
+# Editors & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

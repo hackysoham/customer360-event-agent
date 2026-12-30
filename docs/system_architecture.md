@@ -1,6 +1,6 @@
 # Preliminary System Architecture — Agentic Customer 360
 
-**Status:** Preliminary (mid-term). This document is the architectural companion to `01_research_log.md` — every non-obvious choice below links back to a numbered entry in that log. It will be revised before end-term as implementation surfaces constraints the diagram doesn't yet show.
+**Status:** Preliminary target design (mid-term). This document is the architectural companion to [`research_log.md`](research_log.md) — every non-obvious choice below links back to a numbered entry in that log. For current implementation status and benchmark results, see [`architecture_and_results.md`](architecture_and_results.md).
 
 ## 1. Design summary
 
@@ -79,7 +79,7 @@ flowchart TD
     ESC["Escalation/Guardrail Agent\n(event-based, independent of pipeline)"] -.->|hard-stop bypass, any stage| HALT
 ```
 
-*Rendering note:* GitHub renders Mermaid natively in Markdown; a static PNG export will be added alongside this file for the final submission per PS §7.3, generated from this same source so the two never drift apart.
+*Rendering note:* GitHub renders Mermaid natively in Markdown.
 
 ## 3. Component-by-component notes
 
@@ -136,4 +136,4 @@ These are the three questions the PS flags as ones we "must answer, not assume."
 3. **Who owns memory decay?** Decay is a function of the importance score, not wall-clock age alone — an 18-month-old high-importance flag (e.g., a resolved fraud case) can still be retrieved with full weight if a new event pattern-matches it, while a routine 18-month-old low-importance ticket decays out. The exact decay function is still being tuned against the practice scenarios.
 
 ## 6. Known gap to close before end-term
-The diagram above treats "swarm" as a flat fan-out. We are still evaluating (Research Log §5) whether the correlation logic inside the state board should be represented as an explicit dependency graph (à la GPTSwarm) once I add more than the my initial swarm agents — flagged here rather than decided, since committing to it now would be novelty for its own sake ahead of having a second correlation case to design against.
+The diagram above treats "swarm" as a flat fan-out. We are still evaluating (Research Log §5) whether the correlation logic inside the state board should be represented as an explicit dependency graph (à la GPTSwarm) once we add more than the initial four swarm agents — flagged here rather than decided, since committing to it now would be novelty for its own sake ahead of having a second correlation case to design against.
