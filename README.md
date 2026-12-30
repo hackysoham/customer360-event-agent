@@ -4,7 +4,7 @@
 
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![CI](https://github.com/hackysoham/NLP_PREPATHON/actions/workflows/ci.yml/badge.svg)](https://github.com/hackysoham/NLP_PREPATHON/actions/workflows/ci.yml)
+[![CI](https://github.com/hackysoham/customer360-event-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/hackysoham/customer360-event-agent/actions/workflows/ci.yml)
 [![Tests](https://img.shields.io/badge/Tests-13%20passed-brightgreen.svg)](tests/test_pipeline.py)
 
 > Built originally for the **Inter IIT Tech Meet 15.0 / Prepathon 2026** NLP problem statement (*Agentic Customer 360 — Proactive Intervention Desk*).
@@ -67,8 +67,8 @@ Requires **Python 3.9+**.
 
 ```bash
 # 1. Clone and install
-git clone https://github.com/hackysoham/NLP_PREPATHON.git
-cd NLP_PREPATHON
+git clone https://github.com/hackysoham/customer360-event-agent.git
+cd customer360-event-agent
 pip install -e ".[dev]"   # or: pip install -r requirements.txt
 
 # 2. Replay and evaluate a scenario (outputs go to outputs/<scenario>/)
