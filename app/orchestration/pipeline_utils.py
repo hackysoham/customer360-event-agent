@@ -1,5 +1,7 @@
-from typing import Dict, Any, Tuple
+from typing import Any, Dict, Tuple
+
 from ..state.board import CustomerStateBoard
+
 
 class EligibilityGate:
     def check_eligibility(self, candidate_action: str, board: CustomerStateBoard) -> bool:
